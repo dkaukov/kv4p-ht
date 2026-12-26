@@ -157,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
 
     // The main service that handles USB with the ESP32, incoming and outgoing audio, data, etc.
     private RadioAudioService radioAudioService = null;
+    private Integer pendingFirmwareResult;
     private boolean aprsMessagesObserved;
     private boolean aprsAutoFollow = true;
     private boolean aprsUserScrolling;
@@ -317,6 +318,10 @@ public class MainActivity extends AppCompatActivity {
                                        IBinder service) {
             radioAudioService = ((RadioAudioService.RadioBinder) service).getService();
             radioAudioServiceBound = true;
+            if (pendingFirmwareResult != null) {
+                radioAudioService.renegotiateAfterFlashing(pendingFirmwareResult == Activity.RESULT_OK);
+                pendingFirmwareResult = null;
+            }
 
             // Give the service other critical things it needs to work properly.
             RadioAudioService.RadioAudioServiceCallbacks callbacks = new RadioAudioService.RadioAudioServiceCallbacks() {
@@ -1793,6 +1798,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleFirmwareResult(int resultCode, Intent data) {
+        if (radioAudioService != null) {
+            radioAudioService.renegotiateAfterFlashing(resultCode == Activity.RESULT_OK);
+        } else {
+            pendingFirmwareResult = resultCode;
+        }
         if (resultCode != Activity.RESULT_OK) {
             if (data != null && data.getBooleanExtra(FirmwareActivity.EXTRA_TARGET_CHANGED, false)) {
                 showSimpleSnackbar(getString(R.string.firmware_flash_radio_changed));
@@ -1802,9 +1812,6 @@ public class MainActivity extends AppCompatActivity {
         boolean erasedFlash = data != null && data.getBooleanExtra(FirmwareActivity.EXTRA_ERASE_FLASH, false);
         showSimpleSnackbar(getString(erasedFlash
                 ? R.string.firmware_flashed_after_erase : R.string.successfully_updated_firmware));
-        if (radioAudioService != null) {
-            radioAudioService.renegotiateAfterFlashing();
-        }
     }
 
     private void handleFindRepeatersResult(int resultCode) {

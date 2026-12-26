@@ -31,14 +31,12 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.snackbar.Snackbar;
-import com.hoho.android.usbserial.driver.UsbSerialPort;
 
 import com.vagell.kv4pht.R;
 import com.vagell.kv4pht.firmware.FirmwareUtils;
+import com.vagell.kv4pht.radio.RadioAudioService;
 import com.vagell.kv4pht.radio.RadioServiceConnector;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static com.google.android.material.snackbar.BaseTransientBottomBar.LENGTH_INDEFINITE;
@@ -50,7 +48,6 @@ public class FirmwareActivity extends AppCompatActivity {
     public static final String EXTRA_TARGET = "com.vagell.kv4pht.EXTRA_FLASH_TARGET";
     public static final String EXTRA_TARGET_CHANGED = "com.vagell.kv4pht.EXTRA_FLASH_TARGET_CHANGED";
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private Snackbar errorSnackbar;
     private RadioServiceConnector serviceConnector;
     private Future<?> flashingTask;
@@ -62,8 +59,8 @@ public class FirmwareActivity extends AppCompatActivity {
     private View instructionText2;
     private View firmwareButtons;
     private View topLevelView;
-    private UsbSerialPort serialPort;
     private boolean eraseFlash;
+    private RadioAudioService radioService;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,14 +82,9 @@ public class FirmwareActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         serviceConnector.bind(service -> {
-            serialPort = service.getPreparedFirmwareSerialPort(getIntent().getStringExtra(EXTRA_TARGET));
-            if (serialPort == null) {
-                setResult(Activity.RESULT_CANCELED,
-                        new Intent().putExtra(EXTRA_TARGET_CHANGED, true));
-                finish();
-                return;
-            }
-            startFlashing(serialPort);
+            if (isFinishing() || isDestroyed()) return;
+            radioService = service;
+            startFlashing();
         });
     }
 
@@ -106,7 +98,7 @@ public class FirmwareActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        executor.shutdownNow();
+        if (flashingTask != null) flashingTask.cancel(true);
     }
 
     // The View parameter is required by the XML android:onClick contract.
@@ -123,16 +115,13 @@ public class FirmwareActivity extends AppCompatActivity {
         firmwareStatusText.setText(text);
     }
 
-    private void startFlashing(UsbSerialPort serialPort) {
-        if (FirmwareUtils.isFlashing() || serialPort == null) {
-            Log.w("FirmwareActivity", "Flashing already in progress or serialPort is null.");
+    private void startFlashing() {
+        if (FirmwareUtils.isFlashing() || radioService == null || isFinishing()) {
             return;
         }
         updateInitialUi();
-        flashingTask = executor.submit(() -> FirmwareUtils.flashFirmware(
-            this,
-            serialPort,
-            eraseFlash,
+        flashingTask = radioService.flashFirmware(
+            getIntent().getStringExtra(EXTRA_TARGET), eraseFlash,
             new FirmwareUtils.FirmwareCallback() {
                 @Override
                 public void connectedToBootloader() {
@@ -164,16 +153,22 @@ public class FirmwareActivity extends AppCompatActivity {
                 public void doneFlashing(boolean success) {
                     Log.d("FirmwareActivity", "Flashing done: " + success);
                     runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
                         if (success) {
                             setResult(Activity.RESULT_OK,
                                     new Intent().putExtra(EXTRA_ERASE_FLASH, eraseFlash));
                             finish();
                         } else {
-                            showErrorSnackBar(serialPort);
+                            showErrorSnackBar();
                         }
                     });
                 }
-            }));
+            });
+        if (flashingTask == null) {
+            setResult(Activity.RESULT_CANCELED,
+                    new Intent().putExtra(EXTRA_TARGET_CHANGED, true));
+            finish();
+        }
     }
 
     private String progressText(int percent) {
@@ -195,14 +190,14 @@ public class FirmwareActivity extends AppCompatActivity {
         instructionImage.setVisibility(showInitial ? View.VISIBLE : View.GONE);
     }
 
-    private void showErrorSnackBar(UsbSerialPort port) {
+    private void showErrorSnackBar() {
         errorSnackbar = Snackbar.make(topLevelView, getString(R.string.firmware_flash_failed), LENGTH_INDEFINITE)
             .setBackgroundTint(Color.rgb(140, 20, 0))
             .setTextColor(Color.WHITE)
             .setActionTextColor(Color.WHITE)
             .setAction(getString(R.string.retry_display), v -> {
                 errorSnackbar.dismiss();
-                startFlashing(port);
+                startFlashing();
             });
         View snackbarView = errorSnackbar.getView();
         TextView text = snackbarView.findViewById(com.google.android.material.R.id.snackbar_text);

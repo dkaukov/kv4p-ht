@@ -87,6 +87,7 @@ import com.vagell.kv4pht.data.AppDatabase;
 import com.vagell.kv4pht.data.PhysicalButtonSetting;
 import com.vagell.kv4pht.data.RoomAprsRepository;
 import com.vagell.kv4pht.firmware.FirmwareUtils;
+import com.vagell.kv4pht.firmware.UsbFlasherTransport;
 import com.vagell.kv4pht.javAX25.ax25.Packet;
 import com.vagell.kv4pht.radio.Protocol.KissParser;
 import com.vagell.kv4pht.radio.Protocol.RcvCommand;
@@ -111,6 +112,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -255,6 +257,8 @@ public class RadioAudioService extends Service {
     private volatile List<PairedRadio> pairedRadios = Collections.emptyList();
     private PairedRadioStore pairedRadioStore;
     private ExecutorService connectionStoreExecutor;
+    private final ExecutorService firmwareExecutor = Executors.newSingleThreadExecutor();
+    private Future<?> firmwareTask;
     private BleRadioScanner bleScanner;
     private String connectingDeviceId;
     private RadioLinkType connectingLink = RadioLinkType.NONE;
@@ -558,6 +562,8 @@ public class RadioAudioService extends Service {
                 Log.w(TAG, "USB transport could not enter firmware flashing mode.");
                 return;
             }
+            waitingForHello = false;
+            cancelHelloTimeout();
         }
 
         RadioMode previousMode = this.mode;
@@ -954,6 +960,7 @@ public class RadioAudioService extends Service {
         }
         tryToStopRadioModule();
         connectionController.stop();
+        firmwareExecutor.shutdownNow();
         if (aprsIsClient != null) {
             aprsIsClient.close();
             aprsIsClient = null;
@@ -1818,10 +1825,35 @@ public class RadioAudioService extends Service {
         });
     }
 
-    public void renegotiateAfterFlashing() {
-        Log.i(TAG, connectLog("renegotiateAfterFlashing(): closing port and resetting state before renegotiation"));
-        closePortAndReset();
-        reconnectViaUSB();
+    public void renegotiateAfterFlashing(boolean success) {
+        RadioTransport transport = activeTransport.get();
+        if (mode != RadioMode.FLASHING || !(transport instanceof UsbSerialRadioTransport)) {
+            return;
+        }
+        UsbFlasherTransport flash = ((UsbSerialRadioTransport) transport).getFlasherTransport();
+        if (!success && firmwareTask != null) {
+            firmwareTask.cancel(true);
+        }
+        // Cancellation requests an interrupt but does not wait for the USB worker to exit.
+        firmwareExecutor.execute(() -> {
+            try {
+                if (!success && activeTransport.get() == transport) {
+                    flash.resetAfterCancellation();
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "Could not reset ESP32 after cancelling firmware flash", error);
+            } finally {
+                handler.post(() -> {
+                    if (activeTransport.get() != transport) {
+                        return;
+                    }
+                    firmwareTask = null;
+                    closePortAndReset();
+                    setMode(RadioMode.STARTUP);
+                    reconnectViaUSB();
+                });
+            }
+        });
     }
 
     public void onUsbPermissionDenied() {
@@ -3173,14 +3205,19 @@ public class RadioAudioService extends Service {
         });
     }
 
-    public UsbSerialPort getPreparedFirmwareSerialPort(String target) {
+    public Future<?> flashFirmware(String target, boolean eraseFlash,
+                                   FirmwareUtils.FirmwareCallback callback) {
         RadioTransport transport = preparedFirmwareFlashTransport;
         if (target == null || !target.equals(preparedFirmwareFlashTarget)
                 || transport != activeTransport.get() || mode != RadioMode.FLASHING
-                || !(transport instanceof UsbSerialRadioTransport)) {
+                || !(transport instanceof UsbSerialRadioTransport)
+                || (firmwareTask != null && !firmwareTask.isDone())) {
             return null;
         }
-        return ((UsbSerialRadioTransport) transport).getSerialPort();
+        UsbFlasherTransport flash = ((UsbSerialRadioTransport) transport).getFlasherTransport();
+        firmwareTask = firmwareExecutor.submit(
+                () -> FirmwareUtils.flashFirmware(this, flash, eraseFlash, callback));
+        return firmwareTask;
     }
 
     public static final class HardwareConfigTarget {
