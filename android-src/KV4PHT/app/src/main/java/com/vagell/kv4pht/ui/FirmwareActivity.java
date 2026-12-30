@@ -73,7 +73,7 @@ public class FirmwareActivity extends AppCompatActivity {
     private TextView firmwareStatusText;
     private View instructionText1;
     private View instructionImage;
-    private View instructionText2;
+    private TextView instructionText2;
     private View firmwareButtons;
     private View topLevelView;
     private View nvsSetupPanel;
@@ -111,7 +111,7 @@ public class FirmwareActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         serviceConnector.bind(service -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed() || flashingTask != null) return;
             radioService = service;
             if (service.shouldFlashNvsConfig()) {
                 showNvsSetup(service.getNvsStatus());
@@ -248,7 +248,14 @@ public class FirmwareActivity extends AppCompatActivity {
         if (FirmwareUtils.isFlashing() || radioService == null || isFinishing()) {
             return;
         }
+        boolean ble = radioService.isBleFirmwareUpdate();
         updateInitialUi();
+        if (ble) {
+            toggleInstructionViews(false);
+            instructionText2.setText(R.string.ble_firmware_instructions);
+            instructionText2.setVisibility(View.VISIBLE);
+            setStatusText(getString(R.string.ble_firmware_connecting));
+        }
         flashingTask = radioService.flashFirmware(nvsConfig,
             new FirmwareUtils.FirmwareCallback() {
                 @Override
@@ -256,7 +263,7 @@ public class FirmwareActivity extends AppCompatActivity {
                     runOnUiThread(() -> {
                         setStatusText(progressText(0, nvsConfig != null));
                         toggleInstructionViews(false);
-                        firmwareButtons.setVisibility(View.GONE);
+                        if (!ble) firmwareButtons.setVisibility(View.GONE);
                         instructionText2.setVisibility(View.VISIBLE);
                         progressIndicator.setIndeterminate(false);
                         progressIndicator.setProgress(0);
@@ -279,12 +286,21 @@ public class FirmwareActivity extends AppCompatActivity {
                             result.putExtra(EXTRA_NVS_FLASHED, nvsConfig != null);
                             setResult(Activity.RESULT_OK, result);
                             finish();
+                        } else if (ble) {
+                            showBleFailure();
                         } else {
                             showErrorSnackBar(nvsConfig);
                         }
                     });
                 }
             });
+        if (ble && flashingTask == null) showBleFailure();
+    }
+
+    private void showBleFailure() {
+        progressIndicator.setVisibility(View.GONE);
+        instructionText2.setVisibility(View.GONE);
+        setStatusText(getString(R.string.ble_firmware_failed));
     }
 
     private String progressText(int percent, boolean withNvs) {

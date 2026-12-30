@@ -462,6 +462,38 @@ public class RadioAudioServiceTest {
         service.setScanning(false);
     }
 
+    @Test public void visiblePairedRadioRetriesAfterTransportErrorButRespectsManualDisconnect() {
+        Handler handler = new Handler(Looper.getMainLooper());
+        BleKissRadioTransport radio = new BleKissRadioTransport(service, handler);
+        String address = radio.getDeviceId();
+        BleRadioScanner scanner = new BleRadioScanner(service, handler, null);
+        ReflectionHelpers.setField(scanner, "enabled", true);
+        ReflectionHelpers.setField(service, "bleScanner", scanner);
+        ReflectionHelpers.setField(service, "pairedRadios", List.of(new PairedRadio(address, "kv4p")));
+        java.util.Map<String, BleRadioScanner.ScanEntry> entries = ReflectionHelpers.getField(scanner, "entries");
+        entries.put(address, new BleRadioScanner.ScanEntry(null, address, "kv4p", -45,
+                android.os.SystemClock.elapsedRealtime()));
+        setActiveTransport(radio);
+        RadioTransport.Listener listener = ReflectionHelpers.callInstanceMethod(service, "createTransportListener",
+                ReflectionHelpers.ClassParameter.from(RadioTransport.class, radio));
+        listener.onError(new IOException("GATT disconnected"));
+        assertNull(nextBleConnection());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(6, TimeUnit.SECONDS);
+        assertEquals(address, nextBleConnection());
+
+        setActiveTransport(radio);
+        service.disconnectBle();
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(6, TimeUnit.SECONDS);
+        assertNull(nextBleConnection());
+    }
+
+    private String nextBleConnection() {
+        ReflectionHelpers.callInstanceMethod(service, "pruneBleSuppressions");
+        ConnectionPolicy.Input input = ReflectionHelpers.callInstanceMethod(service, "buildPolicyInput");
+        input.bluetoothReady = true;
+        return ConnectionPolicy.decide(input).connectBleAddress;
+    }
+
     @Test public void disconnectedServiceRejectsFlashingAndUnsupportedDigitalMode() {
         assertFalse(service.isRadioConnected());
         assertFalse(service.canFlashFirmware());

@@ -32,7 +32,7 @@ final class BleKissRadioTransport implements RadioTransport {
     private static final UUID SERVICE_UUID = UUID.fromString("00000001-ba2a-46c9-ae49-01b0961f68bb");
     private static final UUID TX_CHAR_UUID = UUID.fromString("00000002-ba2a-46c9-ae49-01b0961f68bb");
     private static final UUID RX_CHAR_UUID = UUID.fromString("00000003-ba2a-46c9-ae49-01b0961f68bb");
-    private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int REQUESTED_MTU = 517;
     static final int MAX_TX_AUDIO_FRAMES = 3;
     // Allow headroom for KISS framing and escaping per 128-byte ADPCM block.
@@ -43,6 +43,7 @@ final class BleKissRadioTransport implements RadioTransport {
     private final Context context;
     private final Handler handler;
     private final BluetoothDevice device;
+    private boolean hasBleOta;
     private final String deviceAddress;
     private final String displayName;
     private Listener listener;
@@ -105,6 +106,7 @@ final class BleKissRadioTransport implements RadioTransport {
     @SuppressLint("MissingPermission")
     public void close() {
         ready = false;
+        hasBleOta = false;
         writeInFlight = false;
         drainScheduled = false;
         useWriteNoResponse = false;
@@ -149,12 +151,20 @@ final class BleKissRadioTransport implements RadioTransport {
 
     @Override
     public boolean supportsFirmwareFlashing() {
-        return false;
+        return hasBleOta;
+    }
+
+    void setBleOtaSupported(boolean supported) {
+        hasBleOta = supported;
+    }
+
+    BluetoothDevice getDevice() {
+        return device;
     }
 
     @Override
     public boolean prepareForFirmwareFlashing() {
-        return false;
+        return hasBleOta && isReady();
     }
 
     private void enqueueWrite(byte[] bytes) {

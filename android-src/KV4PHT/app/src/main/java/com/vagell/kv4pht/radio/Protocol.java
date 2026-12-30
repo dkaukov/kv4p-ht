@@ -32,6 +32,7 @@ public final class Protocol {
     static final int HELLO_MAX_NAME_LEN = 24;
     static final int FEATURE_HAS_NVS_STATUS = 1 << 5;
     static final int FEATURE_NVS_MISSING = 1 << 6;
+    static final int FEATURE_BLE_OTA = 1 << 7;
 
     // KV4P KISS transport. Standard KISS DATA frames carry AX.25 packets.
     // kv4p-specific commands are carried in KISS SETHARDWARE vendor frames:
@@ -67,7 +68,8 @@ public final class Protocol {
         COMMAND_HOST_TX_AUDIO(0x0C), // [COMMAND_HOST_TX_AUDIO(byte[])]
         COMMAND_HOST_DESIRED_STATE(0x0D),
         COMMAND_HOST_TX_DIGITAL(0x0E),
-        COMMAND_HOST_TX_AX25(0x0F); // [float freqTx, uint8 bw, uint8 ctcssTx, AX.25 bytes]
+        COMMAND_HOST_TX_AX25(0x0F), // [float freqTx, uint8 bw, uint8 ctcssTx, AX.25 bytes]
+        COMMAND_HOST_BOOT_TO_OTA(0x10);
         private final int value;
         SndCommand(int value) {
             this.value = value;
@@ -292,6 +294,7 @@ public final class Protocol {
         private final boolean hasPhysPtt;
         private final boolean hasFreeDv2400b;
         private final boolean hasNvsStatus;
+        private final boolean hasBleOta;
         private final boolean nvsMissing;
         public static Optional<FirmwareVersion> from(final ByteBuffer buffer, int offset, Integer len) {
             return Optional.ofNullable(buffer)
@@ -310,6 +313,7 @@ public final class Protocol {
                         .hasPhysPtt((features & 0x02) != 0)
                         .hasFreeDv2400b((features & 0x08) != 0)
                         .hasNvsStatus((features & FEATURE_HAS_NVS_STATUS) != 0)
+                        .hasBleOta((features & FEATURE_BLE_OTA) != 0)
                         .nvsMissing((features & FEATURE_NVS_MISSING) != 0)
                         .build();
                 });
@@ -413,6 +417,10 @@ public final class Protocol {
             // Flow control can pause while the radio switches routes. Do not hold the
             // encoder monitor while waiting: device-state updates use it on the main thread.
             writeEncodedFrame(frame, FLOW_CONTROL_WAIT_MS);
+        }
+
+        public void bootToOta() {
+            sendKv4pVendorFrame(SndCommand.COMMAND_HOST_BOOT_TO_OTA, null, 0);
         }
 
         public void txDigital(byte[] frame) {
