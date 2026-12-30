@@ -23,6 +23,9 @@
     <string name="skip_during_scan_display">扫频时跳过</string>
     <string name="firmware_update_display">刷写电台</string>
     <string name="connecting_to_bootloader_display">正在连接Bootloader</string>
+    <string name="ble_firmware_connecting">正在连接蓝牙固件更新程序…</string>
+    <string name="ble_firmware_instructions">请保持电台通电并靠近手机。更新需要几分钟，请勿关闭此页面。</string>
+    <string name="ble_firmware_failed">蓝牙更新失败。请重启电台并重新连接后再试，或使用 USB 更新。</string>
     <string name="cancel_display1">取消</string>
     <string name="firmware_update_01">收发器PCB底部照片，其中reset按钮在左侧，boot按钮在右侧</string>
     <string name="firmware_update_02">保持您的kv4p HT连接上手机，然后：1. 按住Boot按钮 2. 按下并松开Reset按钮 3. 松开Boot按钮 4. 随后等待其连接上，约xu约30秒</string>

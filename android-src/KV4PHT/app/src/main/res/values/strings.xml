@@ -28,6 +28,9 @@
     <string name="skip_during_scan_display">Skip during scan</string>
     <string name="firmware_update_display">Flash radio</string>
     <string name="connecting_to_bootloader_display">Connecting to bootloader...</string>
+    <string name="ble_firmware_connecting">Connecting to the Bluetooth updater…</string>
+    <string name="ble_firmware_instructions">Keep the radio powered and nearby. Leave this screen open for a few minutes.</string>
+    <string name="ble_firmware_failed">Bluetooth update failed. Restart the radio and reconnect before retrying, or use USB.</string>
     <string name="cancel_display1">Cancel</string>
     <string name="firmware_update_01">Photo of the bottom of the kv4p HT PCB, showing the reset button on the left, and the boot button on the right.</string>
     <string name="firmware_update_02">Keep your kv4p HT plugged into your phone, and push these buttons:\n\n1. Hold “Boot”\n2. Press and release “Reset”\n3. Release “Boot”\n4. Wait about 30 seconds for it to connect</string>

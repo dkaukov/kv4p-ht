@@ -5,6 +5,7 @@ import static org.dkaukov.esp32.chip.Esp32ChipId.ESP32;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.zip.DeflaterOutputStream;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -66,6 +67,14 @@ public final class FirmwareUtils {
         void connectedToBootloader();
         void reportProgress(int percent);
         void doneFlashing(boolean success);
+    }
+
+    public static byte[] compressedApp(Context ctx) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DeflaterOutputStream zlib = new DeflaterOutputStream(bytes)) {
+            zlib.write(readResource(ctx, ESP32_APP));
+        }
+        return bytes.toByteArray();
     }
 
     public static void flashFirmware(Context ctx, UsbFlasherTransport transport, NvsConfig nvsConfig,

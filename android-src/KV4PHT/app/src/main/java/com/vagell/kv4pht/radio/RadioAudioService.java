@@ -244,8 +244,8 @@ public class RadioAudioService extends Service {
     private static final long CONNECTION_STATE_PUBLISH_DELAY_MS = 150L;
     private final MutableLiveData<RadioConnectionState> connectionState =
             new MutableLiveData<>(RadioConnectionState.empty());
-    private final Set<String> suppressedBleAddresses = new HashSet<>();
-    private final Map<String, Long> suppressedBleLastSeen = new HashMap<>();
+    private final Map<String, Long> bleFailureAt = new HashMap<>();
+    private final Map<String, Long> manualDisconnectLastSeen = new HashMap<>();
     private final Map<String, FirmwareStatus> firmwareStatusByDevice = new HashMap<>();
     private final Map<String, NvsStatus> nvsStatusByDevice = new HashMap<>();
     private final Map<String, String> radioNameByDeviceId = new HashMap<>();
@@ -254,6 +254,8 @@ public class RadioAudioService extends Service {
     private ExecutorService connectionStoreExecutor;
     private final ExecutorService firmwareExecutor = Executors.newSingleThreadExecutor();
     private Future<?> firmwareTask;
+    private BleFirmwareUpdater bleUpdate;
+    private boolean waitingForOtaBoot;
     private BleRadioScanner bleScanner;
     private String connectingDeviceId;
     private RadioLinkType connectingLink = RadioLinkType.NONE;
@@ -544,9 +546,8 @@ public class RadioAudioService extends Service {
     public void setMode(RadioMode mode) {
         if (mode == RadioMode.FLASHING) {
             RadioTransport transport = activeTransport.get();
-            if (transport == null || !transport.isReady()
-                    || !transport.supportsFirmwareFlashing()) {
-                Log.w(TAG, "Firmware flashing requires USB serial; current transport is not flash-capable.");
+            if (transport == null || !canFlashFirmware()) {
+                Log.w(TAG, "Current transport cannot flash firmware.");
                 return;
             }
             radioModule.stop();
@@ -554,7 +555,7 @@ public class RadioAudioService extends Service {
                 audioTrack.stop();
             }
             if (!transport.prepareForFirmwareFlashing()) {
-                Log.w(TAG, "USB transport could not enter firmware flashing mode.");
+                Log.w(TAG, "Transport could not enter firmware flashing mode.");
                 return;
             }
             waitingForHello = false;
@@ -951,6 +952,7 @@ public class RadioAudioService extends Service {
         }
         tryToStopRadioModule();
         connectionController.stop();
+        if (bleUpdate != null) bleUpdate.result.cancel(false);
         firmwareExecutor.shutdownNow();
         if (aprsIsClient != null) {
             aprsIsClient.close();
@@ -1881,8 +1883,8 @@ public class RadioAudioService extends Service {
             return;
         }
         handler.post(() -> {
-            suppressedBleAddresses.clear();
-            suppressedBleLastSeen.clear();
+            bleFailureAt.clear();
+            manualDisconnectLastSeen.clear();
             usbPermissionDeniedDeviceId = null;
             connectUsbInternal(deviceId);
         });
@@ -1893,8 +1895,8 @@ public class RadioAudioService extends Service {
             return;
         }
         handler.post(() -> {
-            suppressedBleAddresses.remove(address);
-            suppressedBleLastSeen.remove(address);
+            bleFailureAt.remove(address);
+            manualDisconnectLastSeen.remove(address);
             connectBleInternal(address);
         });
     }
@@ -1907,8 +1909,8 @@ public class RadioAudioService extends Service {
             String name = bleScanner != null ? bleScanner.getDisplayName(address) : address;
             pairedRadios = Collections.unmodifiableList(
                     withPairedRadio(pairedRadios, address, name));
-            suppressedBleAddresses.remove(address);
-            suppressedBleLastSeen.remove(address);
+            bleFailureAt.remove(address);
+            manualDisconnectLastSeen.remove(address);
             persistPairedRadios();
             connectBleInternal(address);
         });
@@ -1935,8 +1937,7 @@ public class RadioAudioService extends Service {
         handler.post(() -> {
             RadioTransport transport = activeTransport.get();
             if (transport != null && transport.getLinkType() == RadioLinkType.BLE) {
-                suppressedBleAddresses.add(transport.getDeviceId());
-                suppressedBleLastSeen.put(transport.getDeviceId(),
+                manualDisconnectLastSeen.put(transport.getDeviceId(),
                         android.os.SystemClock.elapsedRealtime());
                 radioMissing();
             }
@@ -2033,6 +2034,7 @@ public class RadioAudioService extends Service {
     }
 
     private void reconcileConnections() {
+        if (bleUpdate != null) return;
         handler.post(this::tickPositionBeacon);
         activeUsbConnectAttemptId = ++usbConnectAttemptSeq;
         pruneBleSuppressions();
@@ -2068,7 +2070,8 @@ public class RadioAudioService extends Service {
         input.usbDevices = buildUsbDeviceInfos();
         input.visibleBleDevices = buildVisibleBleDeviceInfos();
         input.pairedAddresses = pairedAddresses();
-        input.suppressedAddresses = new HashSet<>(suppressedBleAddresses);
+        input.suppressedAddresses = new HashSet<>(manualDisconnectLastSeen.keySet());
+        input.suppressedAddresses.addAll(bleFailureAt.keySet());
         return input;
     }
 
@@ -2099,6 +2102,7 @@ public class RadioAudioService extends Service {
     }
 
     private void connectUsbInternal(String deviceId) {
+        if (bleUpdate != null) return;
         if (deviceId != null && deviceId.equals(usbPermissionDeniedDeviceId)) {
             // Don't keep re-prompting after the user denied access; wait for a manual retry or
             // a re-plug, both of which clear this marker.
@@ -2193,6 +2197,7 @@ public class RadioAudioService extends Service {
     }
 
     private void connectBleInternal(String address) {
+        if (bleUpdate != null) return;
         BleRadioScanner.ScanEntry entry = bleScanner != null ? bleScanner.find(address) : null;
         if (entry == null) {
             failConnection("Bluetooth radio not found");
@@ -2361,25 +2366,12 @@ public class RadioAudioService extends Service {
     }
 
     private void pruneBleSuppressions() {
-        if (suppressedBleAddresses.isEmpty()) {
-            return;
-        }
         long now = android.os.SystemClock.elapsedRealtime();
-        List<String> expired = new ArrayList<>();
-        for (String address : suppressedBleAddresses) {
-            if (bleScanner != null && bleScanner.find(address) != null) {
-                suppressedBleLastSeen.put(address, now);
-                continue;
-            }
-            Long lastSeen = suppressedBleLastSeen.get(address);
-            if (lastSeen == null || now - lastSeen > BLE_SUPPRESSION_GRACE_MS) {
-                expired.add(address);
-            }
-        }
-        for (String address : expired) {
-            suppressedBleAddresses.remove(address);
-            suppressedBleLastSeen.remove(address);
-        }
+        // Only an explicit Disconnect stays in effect while the radio is visible.
+        bleFailureAt.values().removeIf(failed -> now - failed >= BLE_SUPPRESSION_GRACE_MS);
+        manualDisconnectLastSeen.replaceAll((address, seen) ->
+                bleScanner != null && bleScanner.find(address) != null ? now : seen);
+        manualDisconnectLastSeen.values().removeIf(seen -> now - seen > BLE_SUPPRESSION_GRACE_MS);
     }
 
     private List<UsbSerialDriver> findSupportedUsbDrivers() {
@@ -2621,6 +2613,7 @@ public class RadioAudioService extends Service {
             @Override
             public void onDisconnected() {
                 if (activeTransport.get() == transport) {
+                    if (handleBleUpdateDisconnect(transport)) return;
                     Log.i(TAG, connectLog(transport.getName() + " disconnected"));
                     lastConnectionError = null;
                     radioMissing();
@@ -2630,14 +2623,14 @@ public class RadioAudioService extends Service {
             @Override
             public void onError(Exception error) {
                 if (activeTransport.get() == transport) {
+                    if (handleBleUpdateDisconnect(transport)) return;
                     Log.w(TAG, connectLog(transport.getName() + " transport error"), error);
                     if (audioTrack != null) {
                         audioTrack.stop();
                     }
                     lastConnectionError = "Connection failed";
                     if (transport.getLinkType() == RadioLinkType.BLE) {
-                        suppressedBleAddresses.add(transport.getDeviceId());
-                        suppressedBleLastSeen.put(transport.getDeviceId(),
+                        bleFailureAt.put(transport.getDeviceId(),
                                 android.os.SystemClock.elapsedRealtime());
                     }
                     radioMissing();
@@ -2692,6 +2685,7 @@ public class RadioAudioService extends Service {
     }
 
     private void handleHelloReceived(Optional<Protocol.Hello> hello) {
+        if (bleUpdate != null) return;
         int handshakeId;
         if (waitingForHello) {
             waitingForHello = false;
@@ -2717,6 +2711,11 @@ public class RadioAudioService extends Service {
 
         Protocol.Hello helloPayload = hello.get();
         Protocol.FirmwareVersion version = helloPayload.getVersion();
+        RadioTransport transport = activeTransport.get();
+        if (transport instanceof BleKissRadioTransport) {
+            ((BleKissRadioTransport) transport).setBleOtaSupported(
+                    version.isHasBleOta() && !version.isNvsMissing());
+        }
         Log.d(TAG, handshakeLog(handshakeId, "hello=" + helloPayload));
 
         // Our firmware is not backwards or forwards compatible, so ensure radio has
@@ -3139,7 +3138,8 @@ public class RadioAudioService extends Service {
 
     public boolean canFlashFirmware() {
         RadioTransport transport = activeTransport.get();
-        return transport != null
+        return bleUpdate == null && transport != null
+            && (!(transport instanceof BleKissRadioTransport) || mode != RadioMode.TX)
             && transport.isReady()
             && transport.supportsFirmwareFlashing();
     }
@@ -3160,15 +3160,66 @@ public class RadioAudioService extends Service {
     }
 
     public boolean shouldFlashNvsConfig() {
-        return getFirmwareStatus() != FirmwareStatus.OK || getNvsStatus() != NvsStatus.OK;
+        return !isBleFirmwareUpdate() && (getFirmwareStatus() != FirmwareStatus.OK || getNvsStatus() != NvsStatus.OK);
+    }
+
+    public boolean isBleFirmwareUpdate() {
+        return bleUpdate != null || activeTransport.get() instanceof BleKissRadioTransport;
+    }
+
+    private boolean handleBleUpdateDisconnect(RadioTransport transport) {
+        if (bleUpdate == null || !(transport instanceof BleKissRadioTransport)) return false;
+        if (!waitingForOtaBoot) {
+            bleUpdate.result.complete(false);
+            return true;
+        }
+        waitingForOtaBoot = false;
+        closePortAndReset();
+        bleUpdate.connect(this, ((BleKissRadioTransport) transport).getDevice());
+        return true;
+    }
+
+    private Future<?> flashBle(BleKissRadioTransport radio, FirmwareUtils.FirmwareCallback callback) {
+        BleFirmwareUpdater update = new BleFirmwareUpdater(handler, callback);
+        bleUpdate = update;
+        update.result.whenComplete((success, error) -> {
+            update.close();
+            bleUpdate = null;
+            waitingForOtaBoot = false;
+            if (activeTransport.get() == radio) closePortAndReset();
+            setMode(RadioMode.STARTUP);
+            if (!update.result.isCancelled()) callback.doneFlashing(Boolean.TRUE.equals(success));
+        });
+        firmwareExecutor.execute(() -> {
+            try {
+                byte[] image = FirmwareUtils.compressedApp(this);
+                handler.post(() -> {
+                    if (bleUpdate != update) return;
+                    if (mode != RadioMode.FLASHING || activeTransport.get() != radio || !isConnectionReady()) {
+                        update.result.complete(false);
+                        return;
+                    }
+                    waitingForOtaBoot = true;
+                    update.start(image, hostToEsp32);
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "Cannot prepare BLE firmware", e);
+                handler.post(() -> update.result.complete(false));
+            }
+        });
+        return update.result;
     }
 
     public Future<?> flashFirmware(NvsConfig config, FirmwareUtils.FirmwareCallback callback) {
         RadioTransport transport = activeTransport.get();
-        if (mode != RadioMode.FLASHING || !(transport instanceof UsbSerialRadioTransport)
+        if (mode != RadioMode.FLASHING || bleUpdate != null
                 || (firmwareTask != null && !firmwareTask.isDone())) {
             return null;
         }
+        if (transport instanceof BleKissRadioTransport && config == null && canFlashFirmware()) {
+            return flashBle((BleKissRadioTransport) transport, callback);
+        }
+        if (!(transport instanceof UsbSerialRadioTransport)) return null;
         UsbFlasherTransport flash = ((UsbSerialRadioTransport) transport).getFlasherTransport();
         firmwareTask = firmwareExecutor.submit(() -> FirmwareUtils.flashFirmware(this, flash, config, callback));
         return firmwareTask;
