@@ -137,6 +137,14 @@ public class BleFirmwareUpdaterTest {
     }
 
     @Test public void transferRetriesBadSectorAndSucceedsOnStopAckBeforeWriteCallback() {
+        exerciseTransfer(false);
+    }
+
+    @Test public void missingSectorAckFailsWithoutRetransmitting() {
+        exerciseTransfer(true);
+    }
+
+    private void exerciseTransfer(boolean dropAck) {
         Handler handler = new Handler(Looper.getMainLooper());
         int[] progress = {-1};
         BleFirmwareUpdater ota = new BleFirmwareUpdater(handler, new FirmwareUtils.FirmwareCallback() {
@@ -168,6 +176,13 @@ public class BleFirmwareUpdaterTest {
         for (int status : new int[]{1, 0}) {
             assertEquals(0, data.getValue()[2]);
             for (int i = 0; i < 9; i++) ota.onCharacteristicWrite(g, data, 0);
+            if (dropAck) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(15, TimeUnit.SECONDS);
+                assertFalse(ota.result.getNow(true));
+                assertEquals(0xff, data.getValue()[2] & 255);
+                ota.close();
+                return;
+            }
             ota.onCharacteristicChanged(g, data, BleFirmwareUpdater.commandPacket(0, status));
         }
         assertEquals(99, progress[0]);
