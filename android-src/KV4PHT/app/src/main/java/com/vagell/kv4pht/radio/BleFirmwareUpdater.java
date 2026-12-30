@@ -37,10 +37,8 @@ final class BleFirmwareUpdater extends BluetoothGattCallback {
     private int pendingCommand = START;
     private boolean writing;
     private Runnable pendingAck;
-    private final Runnable timeout = () -> {
-        if (pendingCommand == 0 && !writing && offset == sectorEnd()) acknowledged(1);
-        else fail("timeout");
-    };
+    // A missing ACK can mean BLEOTA already accepted the sector and advanced.
+    private final Runnable timeout = () -> fail("timeout");
 
     BleFirmwareUpdater(Handler handler, FirmwareUtils.FirmwareCallback callback) {
         this.handler = handler;
